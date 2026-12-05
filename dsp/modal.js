@@ -6,6 +6,7 @@ class ModalVoice {
     this.ring = !!sp.ring;
     this.release = sp.release || 0.25;
     this.trem = sp.trem || 0; this.ph = 0;
+    if (sp.bar){ this.initBar(o); return; }
     // 太鼓は鍵盤の半分の割合で音高が変わる（低い鍵でも可聴域の胴鳴りになる）
     const f0 = sp.drumMap ? sp.drumMap * Math.sqrt(o.freq / 261.63) : o.freq * (sp.freqScale || 1);
     this.choke = 0;
@@ -70,10 +71,67 @@ class ModalVoice {
     if (this.pu){ this.puIn = vel * this.pu.drive; this.puOff = Math.tanh(this.pu.off); this.puPrev = 0; }
     this.gain = sp.gain * (this.pu ? 0.35 + 0.65 * vel : vel);
   }
+  // 鍵盤打楽器の音板（マリンバ・ビブラフォン・グロッケン）。モードごとの周波数比・初期レベル・減衰を
+  // 鍵盤位置の表で与え、録音（アイオワ大学 MIS）から測った値になめらかに補間する。
+  // 表は [鍵番号, モード2, モード3, …] の並び（基音は比 1・0dB）。減衰の表だけは基音の列も含む（dB/秒）
+  initBar(o){
+    const sp = o.spec, bar = sp.bar, vel = o.vel;
+    const key = 69 + 12 * Math.log2(o.freq / 440);
+    const lerp = (tab, col) => {
+      if (key <= tab[0][0]) return tab[0][col];
+      for (let i = 1; i < tab.length; i++){
+        if (key <= tab[i][0]){ const a = tab[i - 1], b = tab[i], t = (key - a[0]) / (b[0] - a[0]); return a[col] + (b[col] - a[col]) * t; }
+      }
+      return tab[tab.length - 1][col];
+    };
+    // マレットの硬さ：強く叩くほど・明るさを上げるほど、高いモードほど強く励振される（基音から1オクターブ上がるごとの dB）
+    const tilt = bar.velTilt * (vel - 0.65) + bar.brightTilt * (o.bright - bar.bright0);
+    this.modes = [];
+    const nm = bar.levels[0].length;   // 基音＋上のモードの数
+    for (let i = 0; i < nm; i++){
+      const ratio = i ? lerp(bar.ratios, i) : 1, f = o.freq * ratio;
+      if (f > SR * 0.45) continue;
+      const L = i ? Math.min(6, lerp(bar.levels, i) + tilt * Math.log2(ratio)) : 0;
+      if (L < -80) continue;
+      const T = 8.686 / lerp(bar.rates, i + 1) * o.decayMul;   // dB/秒 → 振幅が 1/e になる秒数
+      const r = Math.exp(-1 / (Math.max(0.002, T) * SR)), w = TWO_PI * f / SR;
+      this.modes.push({ r, w, a1: 2 * r * Math.cos(w), a2: -r * r, b: Math.pow(10, L / 20) * Math.sin(w), y1: 0, y2: 0 });
+    }
+    // 打撃の瞬間だけの接触音（マレットの頭がつぶれる音・音板のねじれや横方向の振動）。モードの間を埋める広帯域の成分
+    const nz = bar.noise, L = Math.max(2, Math.round(nz.ms * SR / 1000));
+    this.thump = new Float32Array(L); this.ti = 0;
+    const hp = Math.exp(-TWO_PI * nz.hp / SR), lp = Math.exp(-TWO_PI * Math.min(SR * 0.45, nz.lp) / SR);
+    // 強さ・明るさで増減する（増えるのは +6dB まで）。録音では打撃の瞬間のピークがその後の鳴りのピークを大きく超えないので、
+    // 1ms で立ち上がり、全長の 1/3 の時定数で消える形にして、エネルギーを保ったまま尖りを抑える
+    const na = nz.amp * Math.pow(10, Math.min(6, tilt * nz.tiltOct) / 20) * Math.pow(o.freq / 262, nz.keyExp || 0);
+    const A = Math.max(1, Math.round(0.001 * SR)), kd = Math.exp(-3 / L);
+    let h1 = 0, l1 = 0, l2 = 0, e = 1;
+    for (let i = 0; i < L; i++){
+      const w = Math.random() * 2 - 1;
+      h1 = hp * h1 + (1 - hp) * w; l1 = lp * l1 + (1 - lp) * (w - h1); l2 = lp * l2 + (1 - lp) * l1;   // 2段のローパス
+      if (i >= A) e *= kd;
+      this.thump[i] = l2 * na * (i < A ? 0.5 - 0.5 * Math.cos(Math.PI * i / A) : e) * (1 - i / L);
+    }
+    this.exc = new Float32Array([1]); this.i = 0;   // 各モードの強さは上で決めたので、励振は単一のインパルス
+    this.glide = 0; this.glideK = 0; this.gc = 0; this.pu = null; this.nz = null; this.trem = 0;
+    // ビブラフォンのモーター：共鳴管の口の羽根が回って管を開け閉めする。管が増幅するのは基音だけなので
+    // 揺れるのは基音だけ。羽根は全部の管で同じ軸に付いているので、どの音も同じ位相で揺れる
+    this.bt = bar.trem || null; this.btPh = -1; this.btG = 1;
+    this.gain = sp.gain * 0.65 * Math.pow(vel / 0.65, bar.velExp);
+  }
   noteOff(){ if (!this.ring) this.relG = decayGain(this.release); }
   tick(){
     const x = this.i < this.exc.length ? this.exc[this.i++] : 0;
     const ms = this.modes;
+    if (this.bt){
+      // 位相はオーディオの通し時刻から決める（ブロック先頭の時刻なので誤差は最大 128 サンプル）
+      if (this.btPh < 0) this.btPh = ((typeof currentFrame === 'number' ? currentFrame : 0) * TWO_PI * this.bt[0] / SR) % TWO_PI;
+      this.btPh += TWO_PI * this.bt[0] / SR;
+      if (this.btPh > TWO_PI) this.btPh -= TWO_PI;
+      // 開いている時間が長く、羽根が口をふさぐ短い間だけ深く落ちる形
+      const c = 0.5 + 0.5 * Math.cos(this.btPh);
+      this.btG = 1 - this.bt[1] * c * c;
+    }
     if (this.glide > 1e-4 && (this.gc++ & 15) === 0){
       const k = 1 + this.glide;
       for (let j = 0; j < ms.length; j++) ms[j].a1 = 2 * ms[j].r * Math.cos(ms[j].w * k);
@@ -86,6 +144,7 @@ class ModalVoice {
       m.y2 = m.y1; m.y1 = y;
       s += y;
     }
+    if (this.bt) s += ms[0].y1 * (this.btG - 1);   // 揺れるのは基音（共鳴管が鳴らす分）だけ
     if (this.pu){
       const y = Math.tanh(s * this.puIn + this.pu.off) - this.puOff;
       s = y - 0.6 * this.puPrev; this.puPrev = y; // コイルは磁束の時間変化を拾う
