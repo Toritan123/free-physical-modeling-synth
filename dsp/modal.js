@@ -7,6 +7,7 @@ class ModalVoice {
     this.release = sp.release || 0.25;
     this.trem = sp.trem || 0; this.ph = 0;
     if (sp.bar){ this.initBar(o); return; }
+    if (sp.tine){ this.initTine(o); return; }
     // 太鼓は鍵盤の半分の割合で音高が変わる（低い鍵でも可聴域の胴鳴りになる）
     const f0 = sp.drumMap ? sp.drumMap * Math.sqrt(o.freq / 261.63) : o.freq * (sp.freqScale || 1);
     this.choke = 0;
@@ -119,6 +120,45 @@ class ModalVoice {
     this.bt = bar.trem || null; this.btPh = -1; this.btG = 1;
     this.gain = sp.gain * 0.65 * Math.pow(vel / 0.65, bar.velExp);
   }
+  // エレピ（Rhodes 型）：タイン（音叉の細い腕）の振動を電磁ピックアップで拾う。
+  // タインの先端がピックアップの磁極の前を横切るとき、磁束は先端が磁極の正面に来たところで最大になる
+  // 釣鐘形の変化をする（ここでは 1/(1+u²)）。コイルが拾うのはその時間変化。弱く弾くとタインの振れが小さく
+  // 釣鐘の片側の坂だけを使うのでほぼ正弦波、強く弾くと山を越えて折り返すので2倍・3倍の倍音が基音を上回る
+  // （低音の「バーク」）。倍音は振れが小さくなるにつれて基音より速く消える（第n倍音は基音のおよそn倍の速さ）。
+  // 値はすべて jRhodes3d（1977年製 Rhodes Mark I、5段階の強さ）の録音から測った（dsp/specs.js 参照）
+  initTine(o){
+    const sp = o.spec, tn = sp.tine, vel = o.vel;
+    const key = 69 + 12 * Math.log2(o.freq / 440);
+    const lerp = (tab, col) => {
+      if (key <= tab[0][0]) return tab[0][col];
+      for (let i = 1; i < tab.length; i++){
+        if (key <= tab[i][0]){ const a = tab[i - 1], b = tab[i], t = (key - a[0]) / (b[0] - a[0]); return a[col] + (b[col] - a[col]) * t; }
+      }
+      return tab[tab.length - 1][col];
+    };
+    this.modes = [];
+    const add = (f, rate, L) => {   // rate は dB/秒、L は基音に対する振れの大きさ（dB）
+      if (f > SR * 0.45) return;
+      const T = 8.686 / rate * o.decayMul, r = Math.exp(-1 / (Math.max(0.002, T) * SR)), w = TWO_PI * f / SR;
+      this.modes.push({ r, w, a1: 2 * r * Math.cos(w), a2: -r * r, b: Math.pow(10, L / 20) * Math.sin(w), y1: 0, y2: 0 });
+    };
+    add(o.freq, lerp(tn.rates, 1), 0);
+    // タインの第2モード（打鍵直後だけ聞こえる金属的な「チーン」）。基音の約7.3倍（最高音域では約6.4倍）
+    add(o.freq * lerp(tn.bell, 1), lerp(tn.rates, 2), lerp(tn.bell, 2) + tn.bellVel * (vel - 0.7));
+    // タインの振れの大きさ（ピックアップの釣鐘の幅を1とする）。強く弾くほど大きい。明るさはピックアップを近づけるのに相当
+    const A0 = Math.pow(10, lerp(tn.drive, 1)) * Math.pow(10, tn.brightK * (o.bright - tn.bright0));
+    const A = A0 * Math.exp(tn.velK * (vel - 0.7));
+    const c = tn.off, d = 2 * c / ((1 + c * c) * (1 + c * c));   // 静止位置での釣鐘の傾き
+    // 弱く弾いたとき（線形の範囲）の基音の出力が、明るさ・音域によらずそろうように正規化する（強さには比例）
+    this.tn = { A, c, prev: 1 / (1 + c * c), norm: 1 / (A0 * d * 2 * Math.sin(Math.PI * o.freq / SR)) };
+    // 打鍵の機械的な響き（ハンマーがタインを打ち、鍵が底に当たる）：150〜200Hz 付近の短い成分
+    const th = tn.thump, tw = TWO_PI * th[0] / SR, tr = Math.exp(-th[1] / (8.686 * SR));
+    this.tnTh = { a1: 2 * tr * Math.cos(tw), a2: -tr * tr, b: Math.pow(10, th[2] / 20) * Math.exp(tn.velK * (vel - 0.7)) * Math.sin(tw), y1: 0, y2: 0 };
+    this.exc = new Float32Array([1]); this.i = 0;
+    this.thump = new Float32Array(0); this.ti = 0;
+    this.glide = 0; this.glideK = 0; this.gc = 0; this.pu = null; this.nz = null; this.trem = 0; this.bt = null;
+    this.gain = sp.gain;
+  }
   noteOff(){ if (!this.ring) this.relG = decayGain(this.release); }
   tick(){
     const x = this.i < this.exc.length ? this.exc[this.i++] : 0;
@@ -145,6 +185,18 @@ class ModalVoice {
       s += y;
     }
     if (this.bt) s += ms[0].y1 * (this.btG - 1);   // 揺れるのは基音（共鳴管が鳴らす分）だけ
+    if (this.tn){
+      // 離鍵：ダンパーがタインの振れを止める（ピックアップの手前で弱めるので、止まりぎわは倍音から消える）
+      const tn = this.tn, th = this.tnTh;
+      this.env *= this.relG;
+      if (this.env < 1e-4) this.dead = true;
+      const u = tn.A * s * this.env + tn.c, y = 1 / (1 + u * u);
+      const t = th.a1 * th.y1 + th.a2 * th.y2 + th.b * x;
+      th.y2 = th.y1; th.y1 = t;
+      const out = (y - tn.prev) * tn.norm + t * this.env;
+      tn.prev = y;
+      return out * this.gain;
+    }
     if (this.pu){
       const y = Math.tanh(s * this.puIn + this.pu.off) - this.puOff;
       s = y - 0.6 * this.puPrev; this.puPrev = y; // コイルは磁束の時間変化を拾う
