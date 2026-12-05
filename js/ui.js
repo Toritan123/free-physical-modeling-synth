@@ -3,7 +3,12 @@ const INSTS = [
   { id:'koto',    name:'琴',           em:'🎋', model:'爪による駒寄りの撥弦（2偏波弦）＋桐の胴の共鳴',              bright:.75, decay:.50 },
   { id:'harp',    name:'ハープ',       em:'🪉', model:'指による中央寄りの撥弦（2偏波弦）＋響板',                    bright:.45, decay:.55 },
   { id:'shamisen',name:'三味線',       em:'🪕', model:'撥による鋭い撥弦＋皮張りの胴（膜共鳴と撥が皮を打つ音）',    bright:.75, decay:.50 },
+  { id:'steelgt', name:'アコギ', em:'🎸', model:'スチール弦の撥弦（2偏波弦・明るい倍音）＋胴の共鳴', bright:.60, decay:.50 },
+  { id:'mutedgt', name:'ミュートギター', em:'✋', model:'手のひらで弦を軽く押さえる奏法（減衰の速い撥弦）＋胴の共鳴', bright:.55, decay:.50 },
+  { id:'ebass',   name:'エレキベース', em:'🔊', model:'太い弦の指弾き（2偏波弦）。鍵盤より2オクターブ下で鳴る', bright:.45, decay:.50, oct:-2 },
   { id:'piano',   name:'ピアノ',       em:'🎹', model:'フェルトハンマーの衝突計算×非調和な結合弦＋48モード響板＋共鳴弦',  bright:.55, decay:.50 },
+  { id:'harpsi',  name:'チェンバロ',   em:'👑', model:'爪（プレクトラム）で駒寄りを弾く撥弦＋響板', bright:.60, decay:.50 },
+  { id:'clav',    name:'クラビネット', em:'⌨️', model:'弦のすぐ端を叩いて押さえる打弦（鋭く短い減衰）', bright:.60, decay:.50 },
   { id:'epiano',  name:'エレピ',       em:'⚡', model:'タイン（音叉）の振動＋釣鐘形の磁束を拾う電磁ピックアップ（強く弾くほど倍音が増える）', bright:.55, decay:.50 },
   { id:'marimba', name:'マリンバ',     em:'🪵', model:'木製音板のモード (1 : 4 : 10) ＋共鳴管（基音と3倍・5倍の共鳴）', bright:.55, decay:.50 },
   { id:'vibes',   name:'ビブラフォン', em:'✨', model:'金属音板のモード (1 : 4 : 10) ＋共鳴管の開閉による基音のトレモロ', bright:.50, decay:.55 },
@@ -12,11 +17,13 @@ const INSTS = [
   { id:'bell',    name:'鐘',           em:'🔔', model:'チューブラーベル：管の曲げ振動のモード（打音は 2 : 3 : 4 の1オクターブ下）＋浅いうなり', bright:.50, decay:.55 },
   { id:'drum',    name:'ドラム',       em:'🪘', model:'円形膜のモード＋張力変調によるピッチの上ずり＋スティックの打撃音',          bright:.50, decay:.50 },
   { id:'drumkit', name:'ドラムセット', em:'🥁', model:'GM ドラムセット（膜・シンバル・ハイハットの物理モデル）。鍵盤の C4 がバスドラム、D4 がスネア、F#4 がハイハット', bright:.50, decay:.50, kit:true },
+  { id:'timpani', name:'ティンパニ',   em:'🥣', model:'張った膜のモード（1 : 1.50 : 1.74 : 2.00 …）。鍵盤より2オクターブ下で鳴る', bright:.50, decay:.50, oct:-2 },
   { id:'flute',   name:'フルート',     em:'🪈', model:'気柱導波管＋ジェット非線形＋息の雑音（押している間持続）',  bright:.50, decay:.50 },
   { id:'clarinet',name:'クラリネット', em:'🎷', model:'リード弁の非線形＋閉管導波管（奇数倍音が主体）',            bright:.50, decay:.50 },
   { id:'trumpet', name:'トランペット', em:'🎺', model:'唇の共振弁＋管の導波管（強く吹くほど倍音が増える）',        bright:.50, decay:.50 },
   { id:'violin',  name:'バイオリン',   em:'🎻', model:'弓・弦の摩擦導波管＋胴の共鳴（f字孔・駒）',                 bright:.55, decay:.50 },
   { id:'cello',   name:'チェロ',       em:'🎻', model:'弓・弦の摩擦導波管＋大型の胴（鍵盤より1オクターブ下）',     bright:.55, decay:.50 },
+  { id:'pizz',    name:'ピチカート',   em:'🤏', model:'弦楽器の指はじき（撥弦）＋バイオリンの胴の共鳴', bright:.50, decay:.50 },
 ];
 let cur = INSTS[0];
 
@@ -198,7 +205,7 @@ async function noteOn(id, midi, vel){
   }
   node.port.postMessage({
     type:'noteOn', id, inst: cur.id,
-    freq: midiToFreq(midi), vel,
+    freq: midiToFreq(midi + 12 * (cur.oct || 0)), vel,   // 低い楽器は鍵盤より下のオクターブで鳴らす
     bright: +el.bright.value,
     decayMul: Math.pow(4, (+el.decay.value - 0.5) * 2),
     pp: cur.id === 'piano' ? pianoPP : undefined,
