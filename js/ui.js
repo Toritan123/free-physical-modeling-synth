@@ -10,7 +10,8 @@ const INSTS = [
   { id:'glocken', name:'グロッケン',   em:'⭐', model:'鋼の音板のモード (1 : 3.2 : 7 → 高音では 1 : 2.9 : 5.4)',     bright:.75, decay:.50 },
   { id:'musicbox',name:'オルゴール',   em:'🎠', model:'片持ち梁（櫛歯）のモード 1 : 6.3 : 17.6',                   bright:.75, decay:.50 },
   { id:'bell',    name:'鐘',           em:'🔔', model:'チューブラーベル：管の曲げ振動のモード（打音は 2 : 3 : 4 の1オクターブ下）＋浅いうなり', bright:.50, decay:.55 },
-  { id:'drum',    name:'ドラム',       em:'🥁', model:'円形膜のモード＋張力変調によるピッチの上ずり＋スティックの打撃音',          bright:.50, decay:.50 },
+  { id:'drum',    name:'ドラム',       em:'🪘', model:'円形膜のモード＋張力変調によるピッチの上ずり＋スティックの打撃音',          bright:.50, decay:.50 },
+  { id:'drumkit', name:'ドラムセット', em:'🥁', model:'GM ドラムセット（膜・シンバル・ハイハットの物理モデル）。鍵盤の C4 がバスドラム、D4 がスネア、F#4 がハイハット', bright:.50, decay:.50, kit:true },
   { id:'flute',   name:'フルート',     em:'🪈', model:'気柱導波管＋ジェット非線形＋息の雑音（押している間持続）',  bright:.50, decay:.50 },
   { id:'clarinet',name:'クラリネット', em:'🎷', model:'リード弁の非線形＋閉管導波管（奇数倍音が主体）',            bright:.50, decay:.50 },
   { id:'trumpet', name:'トランペット', em:'🎺', model:'唇の共振弁＋管の導波管（強く吹くほど倍音が増える）',        bright:.50, decay:.50 },
@@ -187,6 +188,14 @@ function midiToFreq(m){ return 440 * Math.pow(2, (m - 69) / 12); }
 async function noteOn(id, midi, vel){
   await ensureAudio();
   sustained.delete(id);
+  if (cur.kit){
+    const d = GM_DRUMS[midi - KIT_OFFSET];
+    if (!d) return;
+    // ch: -1 は鍵盤演奏の印。オープン／クローズのハイハットが同じ組として止め合う（チョーク）ために必要
+    node.port.postMessage({ type:'noteOn', id, inst: d[0], freq: d[1], vel, bright: 0.5, decayMul: 1,
+      pan: Math.min(1, Math.max(0, 0.5 + 0.5 * d[2])), choke: d[3] || 0, ch: -1 });
+    return;
+  }
   node.port.postMessage({
     type:'noteOn', id, inst: cur.id,
     freq: midiToFreq(midi), vel,
@@ -233,7 +242,9 @@ for (const inst of INSTS){
   el.insts.appendChild(b);
 }
 function selectInst(inst){
+  const kitChanged = !!(cur && cur.kit) !== !!inst.kit;
   cur = inst;
+  if (kitChanged && el.kb) buildKeyboard();
   document.querySelectorAll('.inst').forEach(b => b.classList.toggle('on', b.dataset.id === inst.id));
   el.desc.innerHTML = `物理モデル：<b>${inst.model}</b>`;
   el.bright.value = inst.bright; el.decay.value = inst.decay;
@@ -257,6 +268,15 @@ el.spatial.addEventListener('change', () => { try { localStorage.setItem('pmSpat
 el.vol.addEventListener('input', () => { updateOuts(); if (gainNode) gainNode.gain.setTargetAtTime(+el.vol.value * VOL_SCALE, ctx.currentTime, 0.02); });
 
 /* --- 鍵盤 --- */
+// ドラムセット：鍵盤の音を GM ドラムの番号に読み替える（C4 = 36 バスドラム）。割り当ては js/midi-core.js の GM_DRUMS と同じ
+const KIT_OFFSET = 24;
+const KIT_NAMES = {
+  35:'キック2', 36:'キック', 37:'リム', 38:'スネア', 39:'クラップ', 40:'スネア2', 41:'フロア低', 42:'HH閉', 43:'フロア', 44:'HHペダル',
+  45:'タム低', 46:'HH開', 47:'タム中', 48:'タム高', 49:'クラッシュ', 50:'タム最高', 51:'ライド', 52:'チャイナ', 53:'ライドベル', 54:'タンバリン',
+  55:'スプラッシュ', 56:'カウベル', 57:'クラッシュ2', 58:'ビブラスラップ', 59:'ライド2', 60:'ボンゴ高', 61:'ボンゴ低', 62:'コンガ消音', 63:'コンガ高', 64:'コンガ低',
+  65:'ティンバレス高', 66:'ティンバレス低', 67:'アゴゴ高', 68:'アゴゴ低', 69:'カバサ', 70:'マラカス', 73:'ギロ短', 74:'ギロ長', 75:'クラベス', 76:'ブロック高',
+  77:'ブロック低', 80:'トライアングル消音', 81:'トライアングル',
+};
 const KEY_ELEMS = new Map(); // midi -> element
 function buildKeyboard(){
   el.kb.innerHTML = '';
@@ -290,6 +310,13 @@ function buildKeyboard(){
       lab.className = 'klabel';
       lab.textContent = NOTE_NAMES[pc] + (Math.floor(midi / 12) - 1);
       k.appendChild(lab);
+    }
+    // ドラムセットでは、白鍵・黒鍵とも鳴る打楽器の名前を出す
+    if (cur && cur.kit){
+      let lab = k.querySelector('.klabel');
+      if (!lab){ lab = document.createElement('div'); lab.className = 'klabel'; k.appendChild(lab); }
+      lab.textContent = KIT_NAMES[midi - KIT_OFFSET] || '';
+      lab.classList.add('kit');
     }
     el.kb.appendChild(k);
     KEY_ELEMS.set(midi, k);
