@@ -89,14 +89,24 @@ class ModalVoice {
     const tilt = bar.velTilt * (vel - 0.65) + bar.brightTilt * (o.bright - bar.bright0);
     this.modes = [];
     const nm = bar.levels[0].length;   // 基音＋上のモードの数
+    // mul：表の基準モードの周波数（鍵盤の音高に対する倍率）。チューブラーベルは基音の位置にモードが無く、
+    // 聞こえる音高（打音）は2倍のモードの1オクターブ下に感じられる
+    const fb = bar.mul ? o.freq * bar.mul : o.freq;
     for (let i = 0; i < nm; i++){
-      const ratio = i ? lerp(bar.ratios, i) : 1, f = o.freq * ratio;
+      const ratio = i ? lerp(bar.ratios, i) : 1, f = fb * ratio;
       if (f > SR * 0.45) continue;
-      const L = i ? Math.min(6, lerp(bar.levels, i) + tilt * Math.log2(ratio)) : 0;
+      // 基準より低いモードは、マレットの硬さで増減させない
+      const L = i ? Math.min(6, lerp(bar.levels, i) + tilt * Math.max(0, Math.log2(ratio))) : 0;
       if (L < -80) continue;
       const T = 8.686 / lerp(bar.rates, i + 1) * o.decayMul;   // dB/秒 → 振幅が 1/e になる秒数
       const r = Math.exp(-1 / (Math.max(0.002, T) * SR)), w = TWO_PI * f / SR;
       this.modes.push({ r, w, a1: 2 * r * Math.cos(w), a2: -r * r, b: Math.pow(10, L / 20) * Math.sin(w), y1: 0, y2: 0 });
+      // beat：管はわずかに真円でない・肉厚が一様でないので、各モードが数分の1Hzだけ離れた対に分かれ、
+      // ゆっくりした浅いうなりになる（[下限Hz, 上限Hz, 相方の振幅比]）
+      if (bar.beat){
+        const f2 = f + bar.beat[0] + (bar.beat[1] - bar.beat[0]) * Math.random(), w2 = TWO_PI * f2 / SR;
+        this.modes.push({ r, w: w2, a1: 2 * r * Math.cos(w2), a2: -r * r, b: bar.beat[2] * Math.pow(10, L / 20) * Math.sin(w2), y1: 0, y2: 0 });
+      }
     }
     // 打撃の瞬間だけの接触音（マレットの頭がつぶれる音・音板のねじれや横方向の振動）。モードの間を埋める広帯域の成分
     const nz = bar.noise, L = Math.max(2, Math.round(nz.ms * SR / 1000));
