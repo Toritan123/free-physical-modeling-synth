@@ -68,7 +68,10 @@ class PanVoice {
     this.hm = [];
     if (pn.halo){
       const hl = pn.halo, ha = Math.pow(10, hl.level / 20);
-      for (const [d, db] of hl.notes){
+      for (const [d, db0] of hl.notes){
+        // どの隣の音面がよく鳴るかは、楽器の作りと音面の位置で音ごとにまちまち（録音では一度に目立つのは1〜3個で、ほかはずっと弱い）。
+        // 全部が同じ強さで鳴ると和音に聞こえるので、音面ごとに 0〜rand dB 弱める量を擬似乱数で決める（毎回同じ）
+        const db = db0 - (hl.rand || 0) * hash(kn * 64 + d + 32);
         const kk = key + d, fh = o.freq * Math.pow(2, d / 12);
         for (let h = 1; h <= 3; h++){
           const f = fh * h; if (f > SR * 0.45 || f < 40) continue;
