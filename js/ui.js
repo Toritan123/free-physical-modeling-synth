@@ -15,9 +15,11 @@ const INSTS = [
   { id:'glocken', name:'グロッケン',   em:'⭐', model:'鋼の音板のモード (1 : 3.2 : 7 → 高音では 1 : 2.9 : 5.4)',     bright:.75, decay:.50 },
   { id:'musicbox',name:'オルゴール',   em:'🎠', model:'片持ち梁（櫛歯）のモード 1 : 6.3 : 17.6',                   bright:.75, decay:.50 },
   { id:'bell',    name:'鐘',           em:'🔔', model:'チューブラーベル：管の曲げ振動のモード（打音は 2 : 3 : 4 の1オクターブ下）＋浅いうなり', bright:.50, decay:.55 },
+  { id:'steelpan',name:'スチールパン', em:'🛢️', model:'テナーパン：1 : 2 : 3 … に調律された音面の部分音（数 Hz 離れた対でうなる）＋反った音面の2次の非線形結合（倍音が遅れて膨らみ、強く叩くほど金属的）＋隣の音面の共鳴', bright:.50, decay:.50 },
   { id:'drum',    name:'ドラム',       em:'🪘', model:'円形膜のモード＋張力変調によるピッチの上ずり＋スティックの打撃音',          bright:.50, decay:.50 },
   { id:'drumkit', name:'ドラムセット', em:'🥁', model:'GM ドラムセット（膜・シンバル・ハイハットの物理モデル）。鍵盤の C4 がバスドラム、D4 がスネア、F#4 がハイハット', bright:.50, decay:.50, kit:true },
   { id:'timpani', name:'ティンパニ',   em:'🥣', model:'張った膜のモード（1 : 1.50 : 1.74 : 2.00 …）。鍵盤より2オクターブ下で鳴る', bright:.50, decay:.50, oct:-2 },
+  { id:'wadaiko', name:'和太鼓',       em:'🏮', model:'長胴太鼓：両面に張った牛皮の膜のモード（1 : 1.5 : 2.15 : 2.8 : 3.2 …）＋強く打つほど打った直後の音程が上ずる＋撥の当たる音。C5 で約 100 Hz', bright:.50, decay:.50 },
   { id:'flute',   name:'フルート',     em:'🪈', model:'気柱導波管＋ジェット非線形＋息の雑音（押している間持続）',  bright:.50, decay:.50 },
   { id:'clarinet',name:'クラリネット', em:'🎷', model:'リード弁の非線形＋閉管導波管（奇数倍音が主体）',            bright:.50, decay:.50 },
   { id:'trumpet', name:'トランペット', em:'🎺', model:'唇の共振弁＋管の導波管（強く吹くほど倍音が増える）',        bright:.50, decay:.50 },
@@ -79,7 +81,7 @@ function showAudioError(msg){
   b.textContent = msg;
 }
 // AudioWorklet 内で動く音源コード（この順につなげる）
-const DSP_FILES = ['dsp/core.js', 'dsp/pluck.js', 'dsp/piano.js', 'dsp/modal.js', 'dsp/drums.js', 'dsp/winds.js', 'dsp/bowed.js', 'dsp/specs.js', 'dsp/processor.js'];
+const DSP_FILES = ['dsp/core.js', 'dsp/pluck.js', 'dsp/piano.js', 'dsp/modal.js', 'dsp/drums.js', 'dsp/ethnic.js', 'dsp/winds.js', 'dsp/bowed.js', 'dsp/specs.js', 'dsp/processor.js'];
 const VOL_SCALE = 2.3;
 function initAudio(){
   ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -92,7 +94,8 @@ function initAudio(){
   }
   // 音源の DSP は楽器ごとのファイルに分かれている。順につなげて1つのモジュールとして読み込む
   // （同じスコープで動く前提で書かれているため。file:// では読めないので、HTTP サーバー経由で開く）
-  return Promise.all(DSP_FILES.map(f => fetch(f).then(r => { if (!r.ok) throw new Error(f + ' を読み込めません（' + r.status + '）'); return r.text(); })))
+  // 音源のファイルは毎回サーバーに更新を確かめる（古いものがキャッシュに残ると、新旧のファイルが混ざって音源が止まる）
+  return Promise.all(DSP_FILES.map(f => fetch(f, { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error(f + ' を読み込めません（' + r.status + '）'); return r.text(); })))
     .then(parts => ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([parts.join('')], { type: 'application/javascript' }))))
     .then(() => {
     node = new AudioWorkletNode(ctx, 'pm-synth', { numberOfOutputs: 2, outputChannelCount: [2, 7] });
